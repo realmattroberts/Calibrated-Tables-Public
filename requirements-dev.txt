@@ -1,0 +1,6 @@
+# Build and asset tools (not needed to run the app). Versions are pinned so a
+# release is built from a known set.
+pyinstaller==6.22.3
+fonttools==4.60.2
+brotli==1.1.0
+pillow==12.2.0

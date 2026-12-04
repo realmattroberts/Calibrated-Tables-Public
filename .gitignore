@@ -1,0 +1,22 @@
+# Build output (build.ps1 recreates these)
+/build/
+/dist/
+*.exe
+*.pkg
+*.pyz
+*.toc
+
+# Virtual environments (the build venv lives in %USERPROFILE%\.venvs, but just in case)
+.venv/
+venv/
+env/
+
+# Python caches
+__pycache__/
+*.pyc
+
+# Scratch
+/tmp/
+
+# Sync-conflict copies (*-desktop.*) are deliberately NOT ignored, so
+# `git status` shows them the moment one is created.

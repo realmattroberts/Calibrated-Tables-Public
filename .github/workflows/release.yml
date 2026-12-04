@@ -1,0 +1,101 @@
+name: Test and build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: |
+            requirements.txt
+            requirements-dev.txt
+
+      - name: Install pinned dependencies
+        run: python -m pip install --disable-pip-version-check -r requirements.txt -r requirements-dev.txt
+
+      - name: Tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Build
+        run: python -m PyInstaller --noconfirm --clean --log-level WARN "Calibrated Tables.spec"
+
+      - name: No network libraries and no admin manifest
+        run: python scripts/check_dist.py
+
+      - name: Smoke-start the exe
+        shell: pwsh
+        run: |
+          $cfg = Join-Path $env:RUNNER_TEMP "ct-smoke"
+          New-Item -ItemType Directory -Force -Path $cfg | Out-Null
+          $settings = python -c "import json; from calibrated_tables import sites; print(json.dumps({'apps': {e: {'enabled': False} for e in sites.KNOWN_APPS}, 'hotkeys': {'tile': '', 'reroll': '', 'pause': ''}, 'wheel': {'enabled': False}, 'helpers': {'fd_stay_logged_in': False, 'fd_auto_buyin': False}, 'ui': {'start_minimized': True, 'seen_tray_tip': True}, 'rng': {'enabled': False}}))"
+          Set-Content -Encoding utf8 -Path (Join-Path $cfg "settings.json") -Value $settings
+          $env:CT_CONFIG_DIR = $cfg
+          $exe = "dist\Calibrated Tables\Calibrated Tables.exe"
+          $p = Start-Process -FilePath $exe -ArgumentList "--minimized" -PassThru -WorkingDirectory "dist\Calibrated Tables"
+          Start-Sleep -Seconds 8
+          if ($p.HasExited) {
+            Write-Host "exit code $($p.ExitCode)"
+            $log = Join-Path $cfg "log.txt"
+            if (Test-Path $log) { Get-Content $log }
+            throw "Calibrated Tables.exe exited early with $($p.ExitCode)"
+          }
+          Stop-Process -Id $p.Id -Force
+          Get-Process -Name "Calibrated Tables" -ErrorAction SilentlyContinue | Stop-Process -Force
+
+      - name: Zip and checksums
+        shell: pwsh
+        run: |
+          $ver = python -c "from calibrated_tables import __version__; print(__version__)"
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $tag = $env:GITHUB_REF_NAME
+            if ($tag -ne "v$ver") { throw "tag $tag does not match source version $ver" }
+          }
+          $zip = "CalibratedTables-$ver-windows.zip"
+          if (Test-Path $zip) { Remove-Item $zip }
+          Compress-Archive -Path "dist\Calibrated Tables\*" -DestinationPath $zip
+          $exeHash = (Get-FileHash -Algorithm SHA256 "dist\Calibrated Tables\Calibrated Tables.exe").Hash.ToLower()
+          $zipHash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+          @(
+            "$exeHash  Calibrated Tables.exe",
+            "$zipHash  $zip"
+          ) | Set-Content -Encoding ascii SHA256SUMS.txt
+          Get-Content SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: calibrated-tables-windows
+          path: |
+            CalibratedTables-*-windows.zip
+            SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $ver = python -c "from calibrated_tables import __version__; print(__version__)"
+          $notes = @"
+          Calibrated Tables $ver for Windows.
+
+          The zip is a PyInstaller folder build. ``SHA256SUMS.txt`` covers ``Calibrated Tables.exe`` and the zip.
+          ``SECURITY_REVIEW.md`` inside the zip is the same text as in this tag.
+
+          Verify: ``Get-FileHash`` (or ``sha256sum -c SHA256SUMS.txt``) then compare the commit this tag points at with the source you read.
+          "@
+          $notes | Set-Content -Encoding utf8 release-notes.txt
+          gh release create $env:GITHUB_REF_NAME --title "Calibrated Tables $ver" --notes-file release-notes.txt "CalibratedTables-$ver-windows.zip" SHA256SUMS.txt
